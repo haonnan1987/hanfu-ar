@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <title>汉服角色 AR</title>
+<!-- SLAM AR 模式使用 8th Wall XR Engine（@8thwall/engine-binary）：
+     This product includes the XR Engine software developed by Niantic Spatial, Inc.
+     Copyright © 2026 Niantic Spatial, Inc. All rights reserved.
+     License: https://github.com/8thwall/engine/blob/main/LICENSE -->
+<style>#camerafeed { position:fixed; inset:0; width:100vw; height:100vh; display:block; touch-action:none; }</style>
 <style>
   :root { --bg:#121418; --fg:#ece9e4; --mut:#9aa0a8; --panel:rgba(18,20,24,.74); --line:rgba(255,255,255,.16); --acc:#7cc4b8; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -34,8 +39,9 @@
 <div id="status">加载模型中（约 2MB）…</div>
 <div id="top" class="hud">拖动旋转 · 双指缩放 · 点下方按钮把她放进你的房间</div>
 <div id="bottom" class="hud">
-  <button id="xrBtn" class="primary hide">进入 AR</button>
-  <button id="camBtn" class="primary">相机 AR</button>
+  <button id="slamBtn" class="primary">SLAM AR</button>
+  <button id="xrBtn" class="hide">原生 AR</button>
+  <button id="camBtn">陀螺仪 AR</button>
   <button id="spin">自动旋转</button>
   <button id="recenter" class="hide">放到正前方</button>
   <button id="rotL" class="hide">↺ 30°</button>
@@ -86,8 +92,8 @@ $('spin').onclick = () => { spinning = !spinning; $('spin').classList.toggle('pr
 function ui(m) {
   mode = m;
   const show = (id, on) => $(id).classList.toggle('hide', !on);
-  show('xrBtn', m === 'view' && xrOK); show('camBtn', m === 'view'); show('spin', m === 'view');
-  show('recenter', m === 'cam'); show('rotL', m !== 'view'); show('rotR', m !== 'view'); show('exitBtn', m !== 'view');
+  show('slamBtn', m === 'view'); show('xrBtn', m === 'view' && xrOK); show('camBtn', m === 'view'); show('spin', m === 'view');
+  show('recenter', m === 'cam' || m === 'slam'); show('rotL', m !== 'view'); show('rotR', m !== 'view'); show('exitBtn', m !== 'view');
   orbit.enabled = m === 'view';
 }
 
@@ -99,8 +105,7 @@ reticle.matrixAutoUpdate = false; reticle.visible = false;
 scene.add(reticle);
 (async () => {
   try { xrOK = !!navigator.xr && await navigator.xr.isSessionSupported('immersive-ar'); } catch { xrOK = false; }
-  if (xrOK) $('camBtn').classList.remove('primary');
-  ui('view');
+  ui(mode);
 })();
 
 $('xrBtn').onclick = async () => {
@@ -165,7 +170,6 @@ $('camBtn').onclick = async () => {
   setTimeout(placeAhead, 300);
   $('top').textContent = '转动手机环顾 · 左右拖转身 · 上下拖远近 · 双指缩放';
 };
-$('recenter').onclick = placeAhead;
 
 // 相机 AR 手势
 const ptrs = new Map(); let last = null, pinch0 = 0, scale0 = 1;
@@ -185,9 +189,91 @@ renderer.domElement.addEventListener('pointermove', e => {
 const up = e => ptrs.delete(e.pointerId);
 renderer.domElement.addEventListener('pointerup', up); renderer.domElement.addEventListener('pointercancel', up);
 
-$('rotL').onclick = () => actor.rotation.y += Math.PI / 6;
-$('rotR').onclick = () => actor.rotation.y -= Math.PI / 6;
-$('exitBtn').onclick = () => { if (xrSession) xrSession.end(); else resetView(); };
+// ========== 模式三：SLAM AR（8th Wall 引擎，iPhone Safari / Android 都能用）==========
+// 浏览器里跑视觉 SLAM：识别地面、跟踪手机的位置和朝向，可以走近、绕着她走一圈。
+const XR8_URL = 'https://cdn.jsdelivr.net/npm/@8thwall/engine-binary@1.0.0/dist/xr.js';
+const SLAM_EYE = 1.4;                       // responsive 模式：起始相机高 1.4，地面 y=0，单位约等于米
+let slamActor = null, slamCam = null, slamFloor = null;
+function loadXR8() {
+  if (window.XR8) return Promise.resolve();
+  return new Promise((ok, fail) => {
+    window.addEventListener('xrloaded', () => ok(), { once: true });
+    const s = document.createElement('script');
+    s.src = XR8_URL; s.async = true; s.crossOrigin = 'anonymous'; s.dataset.preloadChunks = 'slam';
+    s.onerror = () => fail(new Error('AR 引擎下载失败'));
+    document.head.append(s);
+  });
+}
+function slamPlaceAhead() {
+  if (!slamActor || !slamCam) return;
+  const yaw = new THREE.Euler().setFromQuaternion(slamCam.quaternion, 'YXZ').y, d = 2.2;
+  slamActor.position.set(slamCam.position.x - Math.sin(yaw) * d, 0, slamCam.position.z - Math.cos(yaw) * d);
+  slamActor.rotation.set(0, yaw, 0);
+}
+$('slamBtn').onclick = async () => {
+  if (!matchMedia('(pointer: coarse)').matches) { $('top').textContent = 'SLAM AR 需要手机（后置摄像头 + 运动传感器），请用手机打开本页'; return; }
+  try { if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) await DeviceOrientationEvent.requestPermission(); } catch (_) {}
+  try { if (typeof DeviceMotionEvent !== 'undefined' && DeviceMotionEvent.requestPermission) await DeviceMotionEvent.requestPermission(); } catch (_) {}
+  $('top').textContent = '正在加载 SLAM 引擎（约 6MB，首次稍慢）…';
+  window.THREE = { ...THREE };              // 8th Wall 的 three.js 模块读全局 window.THREE
+  try { await loadXR8(); } catch (e) { $('top').textContent = e.message + '，可改用「陀螺仪 AR」'; return; }
+  renderer.setAnimationLoop(null); renderer.domElement.style.display = 'none';
+  const feed = document.createElement('canvas'); feed.id = 'camerafeed'; document.body.prepend(feed);
+  spinning = false; ui('slam');
+  $('top').textContent = '慢慢左右移动手机扫一扫地面 · 点地面放置 · 拖动转身 · 双指缩放';
+  XR8.XrController.configure({ scale: 'responsive', disableWorldTracking: false });
+  XR8.addCameraPipelineModules([
+    XR8.GlTextureRenderer.pipelineModule(),
+    XR8.Threejs.pipelineModule(),
+    XR8.XrController.pipelineModule(),
+    {
+      name: 'hanfu-splat',
+      onStart: () => {
+        const { scene: s, camera: c, renderer: r } = XR8.Threejs.xrScene();
+        slamCam = c;
+        s.add(new SparkRenderer({ renderer: r }));
+        slamActor = new THREE.Group();
+        const sh = shadow.clone(); sh.material = shadow.material.clone(); slamActor.add(sh);
+        slamActor.add(new SplatMesh({ url: SRC }));
+        s.add(slamActor);
+        slamFloor = new THREE.Mesh(new THREE.PlaneGeometry(200, 200).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ visible: false }));
+        s.add(slamFloor);
+        c.position.set(0, SLAM_EYE, 0);
+        XR8.XrController.updateCameraProjectionMatrix({ origin: c.position, facing: c.quaternion });
+        slamActor.position.set(0, 0, -2.2);      // 起始时就在正前方 2.2 米，面向你
+      },
+      onException: e => { $('top').textContent = 'SLAM 出错：' + (e && e.message || e) + '，可改用「陀螺仪 AR」'; },
+    },
+  ]);
+  XR8.run({ canvas: feed, allowedDevices: XR8.XrConfig.device().MOBILE_AND_HEADSETS });
+  bindSlamGestures(feed);
+};
+function bindSlamGestures(el) {
+  const ps = new Map(); let start = null, lastP = null, p0 = 0, s0 = 1, moved = false;
+  const ray = new THREE.Raycaster();
+  el.addEventListener('pointerdown', e => { ps.set(e.pointerId, e); lastP = { x: e.clientX, y: e.clientY }; start = { ...lastP, t: performance.now() }; moved = false;
+    if (ps.size === 2) { const [a, b] = [...ps.values()]; p0 = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); s0 = slamActor ? slamActor.scale.x : 1; } });
+  el.addEventListener('pointermove', e => { if (!ps.has(e.pointerId) || !slamActor) return; ps.set(e.pointerId, e);
+    if (ps.size === 2) { const [a, b] = [...ps.values()]; moved = true;
+      slamActor.scale.setScalar(THREE.MathUtils.clamp(s0 * Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) / p0, 0.3, 2.5)); return; }
+    const dx = e.clientX - lastP.x; lastP = { x: e.clientX, y: e.clientY };
+    if (Math.abs(e.clientX - start.x) + Math.abs(e.clientY - start.y) > 12) moved = true;
+    if (moved) slamActor.rotation.y += dx * 0.012; });
+  el.addEventListener('pointerup', e => { ps.delete(e.pointerId);
+    if (moved || !slamActor || !slamCam || performance.now() - start.t > 400) return;
+    // 轻点：把她放到点中的地面位置（射线打到 y=0 的地面）
+    ray.setFromCamera(new THREE.Vector2(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1), slamCam);
+    const hit = ray.intersectObject(slamFloor)[0];
+    if (hit && hit.distance < 15) { slamActor.position.set(hit.point.x, 0, hit.point.z);
+      slamActor.rotation.y = Math.atan2(slamCam.position.x - hit.point.x, slamCam.position.z - hit.point.z); } });
+  el.addEventListener('pointercancel', e => ps.delete(e.pointerId));
+}
+
+const target = () => (mode === 'slam' ? slamActor : actor);
+$('rotL').onclick = () => { const a = target(); if (a) a.rotation.y += Math.PI / 6; };
+$('rotR').onclick = () => { const a = target(); if (a) a.rotation.y -= Math.PI / 6; };
+$('recenter').onclick = () => (mode === 'slam' ? (XR8.XrController.recenter(), setTimeout(slamPlaceAhead, 200)) : placeAhead());
+$('exitBtn').onclick = () => { if (mode === 'slam') { try { XR8.stop(); } catch (_) {} location.reload(); } else if (xrSession) xrSession.end(); else resetView(); };
 
 function resetView() {
   if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
