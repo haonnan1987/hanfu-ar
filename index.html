@@ -219,6 +219,12 @@ $('slamBtn').onclick = async () => {
   try { await loadXR8(); } catch (e) { $('top').textContent = e.message + '，可改用「陀螺仪 AR」'; return; }
   renderer.setAnimationLoop(null); renderer.domElement.style.display = 'none';
   const feed = document.createElement('canvas'); feed.id = 'camerafeed'; document.body.prepend(feed);
+  // 画布的像素尺寸要自己设成全屏（不设就是默认 300×150，画面只占左上角一小块）
+  const sizeFeed = () => { const d = Math.min(devicePixelRatio || 1, 2);
+    feed.width = Math.round(innerWidth * d); feed.height = Math.round(innerHeight * d); };
+  sizeFeed();
+  addEventListener('resize', sizeFeed);
+  addEventListener('orientationchange', () => setTimeout(sizeFeed, 300));
   spinning = false; ui('slam');
   $('top').textContent = '慢慢左右移动手机扫一扫地面 · 点地面放置 · 拖动转身 · 双指缩放';
   XR8.XrController.configure({ scale: 'responsive', disableWorldTracking: false });
