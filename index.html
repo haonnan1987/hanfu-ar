@@ -31,7 +31,7 @@
 </head>
 <body>
 <video id="cam" playsinline muted autoplay></video>
-<div id="status">加载模型中…</div>
+<div id="status">加载模型中（约 2MB）…</div>
 <div id="top" class="hud">拖动旋转 · 双指缩放 · 点下方按钮把她放进你的房间</div>
 <div id="bottom" class="hud">
   <button id="xrBtn" class="primary hide">进入 AR</button>
@@ -48,7 +48,9 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 
 const $ = id => document.getElementById(id);
-const SRC = new URLSearchParams(location.search).get('src') || 'hanfu.ply';
+// 线上默认走 jsDelivr 的 GitHub 加速（国内比 GitHub Pages 快得多），本地预览用同目录文件
+const CDN_PLY = 'https://cdn.jsdelivr.net/gh/haonnan1987/hanfu-ar@0d6f17468332a43c0b436bf21ea2b905f9c8f380/hanfu.ply';
+const SRC = new URLSearchParams(location.search).get('src') || (location.hostname.endsWith('github.io') ? CDN_PLY : 'hanfu.ply');
 const BG = new THREE.Color(0x121418);
 const VIEW_HINT = '拖动旋转 · 双指缩放 · 点下方按钮把她放进你的房间';
 
