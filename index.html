@@ -38,6 +38,7 @@
 <video id="cam" playsinline muted autoplay></video>
 <div id="status">加载模型中（约 2MB）…</div>
 <div id="top" class="hud">拖动旋转 · 双指缩放 · 点下方按钮把她放进你的房间</div>
+<div id="camInfo" style="position:fixed;left:0;right:0;bottom:calc(max(16px,env(safe-area-inset-bottom)) + 64px);text-align:center;color:#9aa0a8;font-size:11px;z-index:2;pointer-events:none"></div>
 <div id="bottom" class="hud">
   <button id="slamBtn" class="primary">SLAM AR</button>
   <button id="xrBtn" class="hide">原生 AR</button>
@@ -193,7 +194,7 @@ renderer.domElement.addEventListener('pointerup', up); renderer.domElement.addEv
 // 浏览器里跑视觉 SLAM：识别地面、跟踪手机的位置和朝向，可以走近、绕着她走一圈。
 const XR8_URL = 'https://cdn.jsdelivr.net/npm/@8thwall/engine-binary@1.0.0/dist/xr.js';
 const SLAM_EYE = 1.4;                       // responsive 模式：起始相机高 1.4，地面 y=0，单位约等于米
-let slamActor = null, slamCam = null, slamFloor = null;
+let slamActor = null, slamCam = null, slamFloor = null, camAspect = 3 / 4, sizeFeed = () => {};
 function loadXR8() {
   if (window.XR8) return Promise.resolve();
   return new Promise((ok, fail) => {
@@ -221,8 +222,8 @@ $('slamBtn').onclick = async () => {
   const feed = document.createElement('canvas'); feed.id = 'camerafeed'; document.body.prepend(feed);
   // 画布尺寸要自己设（不设是默认 300×150）。按摄像头原始宽高比完整显示（像系统相机一样上下留黑边），
   // 铺满全屏会把 3:4 的摄像头画面左右裁掉约 40%，看起来像被放大。
-  let camAspect = 3 / 4;                    // 拿到真实视频尺寸前先按竖屏 3:4
-  const sizeFeed = () => {
+  camAspect = 3 / 4;                        // 拿到真实视频尺寸前先按竖屏 3:4
+  sizeFeed = () => {
     const d = Math.min(devicePixelRatio || 1, 2);
     const a = innerWidth > innerHeight ? Math.max(camAspect, 1 / camAspect) : Math.min(camAspect, 1 / camAspect);
     const w = Math.min(innerWidth, innerHeight * a), h = w / a;
@@ -264,6 +265,17 @@ $('slamBtn').onclick = async () => {
         c.position.set(0, SLAM_EYE, 0);
         XR8.XrController.updateCameraProjectionMatrix({ origin: c.position, facing: c.quaternion });
         slamActor.position.set(0, 0, -2.2);      // 起始时就在正前方 2.2 米，面向你
+      },
+      // 引擎打开摄像头后会给出视频元素：用真实宽高比调整画布，并显示摄像头实际规格（排查画面偏窄）
+      onCameraStatusChange: ({ status, video, stream }) => {
+        if (status !== 'hasVideo' || !video) return;
+        const show = () => {
+          if (!video.videoWidth) return setTimeout(show, 200);
+          camAspect = video.videoWidth / video.videoHeight; sizeFeed();
+          const tr = (stream || video.srcObject)?.getVideoTracks?.()[0], st = tr?.getSettings?.() || {};
+          $('camInfo').textContent = `摄像头 ${video.videoWidth}×${video.videoHeight}` + (st.zoom ? ` · zoom ${st.zoom}` : '') + (tr?.label ? ` · ${tr.label}` : '');
+        };
+        show();
       },
       onException: e => { $('top').textContent = 'SLAM 出错：' + (e && e.message || e) + '，可改用「陀螺仪 AR」'; },
     },
