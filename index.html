@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>汉服角色 AR</title>
+<style>
+  :root { --bg:#121418; --fg:#ece9e4; --mut:#9aa0a8; --panel:rgba(18,20,24,.74); --line:rgba(255,255,255,.16); --acc:#7cc4b8; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg); overflow:hidden; overscroll-behavior:none;
+    font:14px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC",sans-serif; }
+  #cam { position:fixed; inset:0; width:100%; height:100%; object-fit:cover; display:none; background:#000; }
+  canvas { position:fixed; inset:0; display:block; touch-action:none; }
+  .hud { position:fixed; left:50%; transform:translateX(-50%); width:min(560px,calc(100% - 32px)); z-index:2;
+    background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:10px 14px;
+    backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); }
+  #top { top:max(14px,env(safe-area-inset-top)); text-align:center; color:var(--mut); font-size:13px; }
+  #bottom { bottom:max(16px,env(safe-area-inset-bottom)); display:flex; gap:8px; flex-wrap:wrap; justify-content:center; }
+  button { background:transparent; color:var(--fg); border:1px solid var(--line); border-radius:9px; padding:8px 13px; font:inherit; cursor:pointer; }
+  button.primary { border-color:var(--acc); color:var(--acc); }
+  .hide { display:none !important; }
+  #status { position:fixed; inset:0; display:grid; place-items:center; color:var(--mut); pointer-events:none; z-index:1; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+  "@sparkjsdev/spark": "https://cdn.jsdelivr.net/npm/@sparkjsdev/spark@2.1.0/dist/spark.module.js"
+} }
+</script>
+</head>
+<body>
+<video id="cam" playsinline muted autoplay></video>
+<div id="status">加载模型中…</div>
+<div id="top" class="hud">拖动旋转 · 双指缩放 · 点下方按钮把她放进你的房间</div>
+<div id="bottom" class="hud">
+  <button id="xrBtn" class="primary hide">进入 AR</button>
+  <button id="camBtn" class="primary">相机 AR</button>
+  <button id="spin">自动旋转</button>
+  <button id="recenter" class="hide">放到正前方</button>
+  <button id="rotL" class="hide">↺ 30°</button>
+  <button id="rotR" class="hide">↻ 30°</button>
+  <button id="exitBtn" class="hide">退出</button>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
+
+const $ = id => document.getElementById(id);
+const SRC = new URLSearchParams(location.search).get('src') || 'hanfu.ply';
+const BG = new THREE.Color(0x121418);
+const VIEW_HINT = '拖动旋转 · 双指缩放 · 点下方按钮把她放进你的房间';
+
+const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+document.body.append(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = BG;
+const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.01, 100);
+camera.position.set(0, 1.0, 3.6);
+scene.add(new SparkRenderer({ renderer }));
+
+const actor = new THREE.Group();           // 放置 / 旋转 / 缩放都作用在这个组上
+scene.add(actor);
+const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.42, 48),
+  new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, depthWrite: false }));
+shadow.rotation.x = -Math.PI / 2; shadow.position.y = 0.002;
+actor.add(shadow);
+const splat = new SplatMesh({ url: SRC });
+actor.add(splat);
+splat.initialized.then(() => $('status').remove()).catch(e => { $('status').textContent = '模型加载失败：' + e.message; });
+
+const orbit = new OrbitControls(camera, renderer.domElement);
+orbit.target.set(0, 0.85, 0); orbit.enableDamping = true; orbit.minDistance = 0.8; orbit.maxDistance = 8; orbit.update();
+
+let mode = 'view';                         // view | xr | cam
+let spinning = false;
+$('spin').onclick = () => { spinning = !spinning; $('spin').classList.toggle('primary', spinning); };
+
+function ui(m) {
+  mode = m;
+  const show = (id, on) => $(id).classList.toggle('hide', !on);
+  show('xrBtn', m === 'view' && xrOK); show('camBtn', m === 'view'); show('spin', m === 'view');
+  show('recenter', m === 'cam'); show('rotL', m !== 'view'); show('rotR', m !== 'view'); show('exitBtn', m !== 'view');
+  orbit.enabled = m === 'view';
+}
+
+// ========== 模式一：WebXR（Android Chrome 等）——真实地面追踪 ==========
+let xrOK = false, xrSession = null, hitSource = null;
+const reticle = new THREE.Mesh(new THREE.RingGeometry(0.12, 0.15, 40).rotateX(-Math.PI / 2),
+  new THREE.MeshBasicMaterial({ color: 0x7cc4b8 }));
+reticle.matrixAutoUpdate = false; reticle.visible = false;
+scene.add(reticle);
+(async () => {
+  try { xrOK = !!navigator.xr && await navigator.xr.isSessionSupported('immersive-ar'); } catch { xrOK = false; }
+  if (xrOK) $('camBtn').classList.remove('primary');
+  ui('view');
+})();
+
+$('xrBtn').onclick = async () => {
+  try {
+    xrSession = await navigator.xr.requestSession('immersive-ar', {
+      requiredFeatures: ['hit-test'], optionalFeatures: ['dom-overlay'], domOverlay: { root: document.body } });
+  } catch (e) { $('top').textContent = '无法进入 AR：' + e.message + '，可改用「相机 AR」'; return; }
+  renderer.xr.setReferenceSpaceType('local');
+  await renderer.xr.setSession(xrSession);
+  scene.background = null; actor.visible = false; ui('xr');
+  $('top').textContent = '对着地面慢慢移动手机，出现圆环后点屏幕放置';
+  hitSource = await xrSession.requestHitTestSource({ space: await xrSession.requestReferenceSpace('viewer') });
+  xrSession.addEventListener('select', () => {
+    if (!reticle.visible) return;
+    actor.position.setFromMatrixPosition(reticle.matrix);
+    const c = new THREE.Vector3().setFromMatrixPosition(renderer.xr.getCamera().matrixWorld);
+    actor.rotation.set(0, Math.atan2(c.x - actor.position.x, c.z - actor.position.z), 0);
+    actor.visible = true;
+    $('top').textContent = '已放置 · 点别处地面可移动 · 绕着她走一圈看看';
+  });
+  xrSession.addEventListener('end', () => { hitSource = null; xrSession = null; reticle.visible = false; resetView(); });
+};
+$('bottom').addEventListener('beforexrselect', e => e.preventDefault());
+
+// ========== 模式二：相机 AR（iPhone Safari、所有手机都能用）==========
+// 后置摄像头当背景 + 陀螺仪控制视角：转动手机环顾时，她固定在房间里的同一个方向。
+// 不追踪地面和位移（走近 / 绕行不会变），用手势调整：左右拖 = 转身，上下拖 = 远近，双指 = 大小。
+const EYE = 1.4;                            // 假设手机离地 1.4 米
+let stream = null, devQ = null, yaw0 = null, dist = 2.4, camYaw = 0;
+const zee = new THREE.Vector3(0, 0, 1), q1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5)), euler = new THREE.Euler();
+function onOrient(e) {
+  if (e.alpha == null) return;
+  const d = THREE.MathUtils.degToRad;
+  euler.set(d(e.beta), d(e.alpha), -d(e.gamma), 'YXZ');
+  const q = new THREE.Quaternion().setFromEuler(euler).multiply(q1);
+  const orient = d((screen.orientation && screen.orientation.angle) || window.orientation || 0);
+  q.multiply(new THREE.Quaternion().setFromAxisAngle(zee, -orient));
+  devQ = q;
+}
+function placeAhead() {
+  // 放在手机当前朝向的正前方 dist 米处的地面上，面向你
+  const yaw = devQ ? new THREE.Euler().setFromQuaternion(devQ, 'YXZ').y : 0;
+  camYaw = yaw;
+  actor.position.set(-Math.sin(yaw) * dist, 0, -Math.cos(yaw) * dist);
+  actor.rotation.set(0, yaw, 0);
+}
+$('camBtn').onclick = async () => {
+  try {
+    if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) {
+      await DeviceOrientationEvent.requestPermission();   // iPhone 必须在点击里申请陀螺仪权限
+    }
+  } catch (_) {}
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+  } catch (e) { $('top').textContent = '打不开摄像头：' + e.message + '（需要 HTTPS 并允许相机权限）'; return; }
+  const v = $('cam'); v.srcObject = stream; v.style.display = 'block'; await v.play().catch(() => {});
+  addEventListener('deviceorientation', onOrient);
+  scene.background = null; spinning = false; $('spin').classList.remove('primary');
+  camera.fov = 60; camera.position.set(0, EYE, 0); camera.quaternion.identity(); camera.updateProjectionMatrix();
+  dist = 2.4; actor.scale.setScalar(1);
+  ui('cam');
+  setTimeout(placeAhead, 300);
+  $('top').textContent = '转动手机环顾 · 左右拖转身 · 上下拖远近 · 双指缩放';
+};
+$('recenter').onclick = placeAhead;
+
+// 相机 AR 手势
+const ptrs = new Map(); let last = null, pinch0 = 0, scale0 = 1;
+renderer.domElement.addEventListener('pointerdown', e => {
+  if (mode !== 'cam') return; ptrs.set(e.pointerId, e); last = { x: e.clientX, y: e.clientY };
+  if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch0 = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); scale0 = actor.scale.x; }
+});
+renderer.domElement.addEventListener('pointermove', e => {
+  if (mode !== 'cam' || !ptrs.has(e.pointerId)) return; ptrs.set(e.pointerId, e);
+  if (ptrs.size === 2) { const [a, b] = [...ptrs.values()];
+    actor.scale.setScalar(THREE.MathUtils.clamp(scale0 * Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) / pinch0, 0.3, 2.5)); return; }
+  const dx = e.clientX - last.x, dy = e.clientY - last.y; last = { x: e.clientX, y: e.clientY };
+  actor.rotation.y += dx * 0.012;
+  dist = THREE.MathUtils.clamp(dist + dy * 0.01, 0.8, 6);
+  actor.position.set(-Math.sin(camYaw) * dist, 0, -Math.cos(camYaw) * dist);
+});
+const up = e => ptrs.delete(e.pointerId);
+renderer.domElement.addEventListener('pointerup', up); renderer.domElement.addEventListener('pointercancel', up);
+
+$('rotL').onclick = () => actor.rotation.y += Math.PI / 6;
+$('rotR').onclick = () => actor.rotation.y -= Math.PI / 6;
+$('exitBtn').onclick = () => { if (xrSession) xrSession.end(); else resetView(); };
+
+function resetView() {
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  removeEventListener('deviceorientation', onOrient); devQ = null;
+  $('cam').style.display = 'none'; scene.background = BG;
+  actor.position.set(0, 0, 0); actor.rotation.set(0, 0, 0); actor.scale.setScalar(1); actor.visible = true;
+  camera.fov = 40; camera.position.set(0, 1.0, 3.6); camera.updateProjectionMatrix(); orbit.target.set(0, 0.85, 0); orbit.update();
+  $('top').textContent = VIEW_HINT; ui('view');
+}
+
+renderer.setAnimationLoop((t, frame) => {
+  if (frame && hitSource) {
+    const hits = frame.getHitTestResults(hitSource);
+    if (hits.length) { reticle.matrix.fromArray(hits[0].getPose(renderer.xr.getReferenceSpace()).transform.matrix); reticle.visible = true; }
+    else reticle.visible = false;
+  }
+  if (mode === 'view') { if (spinning) actor.rotation.y += 0.006; orbit.update(); }
+  else if (mode === 'cam' && devQ) camera.quaternion.slerp(devQ, 0.5);   // 轻微平滑，去掉陀螺仪抖动
+  renderer.render(scene, camera);
+});
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+</script>
+</body>
+</html>
