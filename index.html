@@ -226,7 +226,8 @@ $('slamBtn').onclick = async () => {
     const d = Math.min(devicePixelRatio || 1, 2);
     const a = innerWidth > innerHeight ? Math.max(camAspect, 1 / camAspect) : Math.min(camAspect, 1 / camAspect);
     const w = Math.min(innerWidth, innerHeight * a), h = w / a;
-    Object.assign(feed.style, { width: w + 'px', height: h + 'px', left: (innerWidth - w) / 2 + 'px', top: (innerHeight - h) / 2 + 'px', inset: 'auto' });
+    feed.style.inset = 'auto';                // 先清掉 CSS 的 inset:0，再定位（顺序反了 left/top 会被清掉）
+    Object.assign(feed.style, { width: w + 'px', height: h + 'px', left: (innerWidth - w) / 2 + 'px', top: (innerHeight - h) / 2 + 'px' });
     feed.width = Math.round(w * d); feed.height = Math.round(h * d);
   };
   sizeFeed();
