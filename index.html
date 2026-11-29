@@ -23,6 +23,7 @@
   #bottom { bottom:max(16px,env(safe-area-inset-bottom)); display:flex; gap:8px; flex-wrap:wrap; justify-content:center; }
   button { background:transparent; color:var(--fg); border:1px solid var(--line); border-radius:9px; padding:8px 13px; font:inherit; cursor:pointer; }
   button.primary { border-color:var(--acc); color:var(--acc); }
+  #lensBar button { background:var(--panel); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); padding:6px 11px; font-size:13px; }
   .hide { display:none !important; }
   #status { position:fixed; inset:0; display:grid; place-items:center; color:var(--mut); pointer-events:none; z-index:1; }
 </style>
@@ -38,13 +39,13 @@
 <video id="cam" playsinline muted autoplay></video>
 <div id="status">加载模型中（约 2MB）…</div>
 <div id="top" class="hud">拖动旋转 · 双指缩放 · 点下方按钮把她放进你的房间</div>
-<div id="camInfo" style="position:fixed;left:0;right:0;bottom:calc(max(16px,env(safe-area-inset-bottom)) + 64px);text-align:center;color:#9aa0a8;font-size:11px;z-index:2;pointer-events:none;padding:0 12px;word-break:break-all"></div>
+<div id="camInfo" style="position:fixed;left:0;right:0;bottom:calc(max(16px,env(safe-area-inset-bottom)) + 120px);text-align:center;color:#9aa0a8;font-size:11px;z-index:2;pointer-events:none;padding:0 12px;word-break:break-all"></div>
+<div id="lensBar" class="hide" style="position:fixed;left:50%;transform:translateX(-50%);bottom:calc(max(16px,env(safe-area-inset-bottom)) + 70px);z-index:2;display:flex;gap:6px;flex-wrap:wrap;justify-content:center;width:min(560px,calc(100% - 32px))"></div>
 <div id="bottom" class="hud">
   <button id="slamBtn" class="primary">SLAM AR</button>
   <button id="xrBtn" class="hide">原生 AR</button>
   <button id="camBtn">陀螺仪 AR</button>
   <button id="spin">自动旋转</button>
-  <button id="lensBtn" class="hide">超广角 0.5×</button>
   <button id="recenter" class="hide">放到正前方</button>
   <button id="rotL" class="hide">↺ 30°</button>
   <button id="rotR" class="hide">↻ 30°</button>
@@ -89,6 +90,7 @@ orbit.target.set(0, 0.85, 0); orbit.enableDamping = true; orbit.minDistance = 0.
 
 let mode = 'view';                         // view | xr | cam | slam
 let lenses = {};                           // 陀螺仪模式可用的后置镜头 { main, ultra }
+let ultraBackId = null;
 let spinning = false;
 $('spin').onclick = () => { spinning = !spinning; $('spin').classList.toggle('primary', spinning); };
 
@@ -96,7 +98,8 @@ function ui(m) {
   mode = m;
   const show = (id, on) => $(id).classList.toggle('hide', !on);
   show('slamBtn', m === 'view'); show('xrBtn', m === 'view' && xrOK); show('camBtn', m === 'view'); show('spin', m === 'view');
-  show('recenter', m === 'cam' || m === 'slam'); show('lensBtn', m === 'cam' && !!lenses.ultra); show('rotL', m !== 'view'); show('rotR', m !== 'view'); show('exitBtn', m !== 'view');
+  show('recenter', m === 'cam' || m === 'slam'); show('lensBar', m === 'cam' || m === 'slam');
+  if (m === 'cam' || m === 'slam') renderLensBar(); show('rotL', m !== 'view'); show('rotR', m !== 'view'); show('exitBtn', m !== 'view');
   orbit.enabled = m === 'view';
 }
 
@@ -161,48 +164,80 @@ $('camBtn').onclick = async () => {
       await DeviceOrientationEvent.requestPermission();   // iPhone 必须在点击里申请陀螺仪权限
     }
   } catch (_) {}
-  try { await openLens('main'); }
-  catch (e) { $('top').textContent = '打不开摄像头：' + e.message + '（需要 HTTPS 并允许相机权限）'; return; }
+  try { await listCams(); camId = mainBackId; mode = 'cam'; await openLens(camId); }
+  catch (e) { mode = 'view'; $('top').textContent = '打不开摄像头：' + e.message + '（需要 HTTPS 并允许相机权限）'; return; }
   addEventListener('deviceorientation', onOrient);
   scene.background = null; spinning = false; $('spin').classList.remove('primary');
   camera.position.set(0, EYE, 0); camera.quaternion.identity();
   dist = 2.4; actor.scale.setScalar(1);
   ui('cam');
-  $('lensBtn').classList.toggle('hide', !lenses.ultra);
   setTimeout(placeAhead, 300);
   $('top').textContent = '转动手机环顾 · 左右拖转身 · 上下拖远近 · 双指缩放';
 };
 
-// ---- 镜头：主摄用 4:3 全传感器高分辨率（和系统相机「照片」视野一致），有超广角就可以切换 ----
-// 35mm 等效焦距 → 长边 / 短边视场角（度）：主摄约 26mm，超广角约 13mm
-const LENS_FOV = { main: [69.4, 49.6], ultra: [108, 85] };
-let lensKind = 'main';
-async function findLenses() {
-  const ds = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
-  const back = ds.filter(d => /back|rear|environment|后置|後置/i.test(d.label));
-  lenses = {
-    main: (back.find(d => /^(back camera|后置相机|後置相機)$/i.test(d.label.trim())) || back.find(d => !/ultra|超广角|超廣角|tele|长焦|長焦|dual|triple|双|三/i.test(d.label)) || back[0] || {}).deviceId,
-    ultra: (back.find(d => /ultra ?wide|超广角|超廣角/i.test(d.label)) || {}).deviceId,
-  };
+// ---- 镜头：把手机上所有摄像头列成按钮，SLAM / 陀螺仪两种模式都能点选 ----
+// 35mm 等效焦距 → 长边 / 短边视场角（度）：主摄约 26mm，超广角约 13mm，长焦约 77mm
+const LENS_FOV = { main: [69.4, 49.6], dual: [69.4, 49.6], triple: [69.4, 49.6], other: [69.4, 49.6],
+                   ultra: [108, 85], tele: [26.4, 17.8], front: [70, 52] };
+const KIND_NAME = { main: '主摄 1×', ultra: '超广角 0.5×', tele: '长焦', dual: '双广角', triple: '三镜头', front: '前置', other: '' };
+const KIND_ORDER = ['ultra', 'main', 'tele', 'dual', 'triple', 'other', 'front'];
+let cams = [], camId = null, lensKind = 'main';
+const kindOf = l => /前置|front|前面|전면/i.test(l) ? 'front'
+  : /超广角|超廣角|ultra|超広角|초광각/i.test(l) ? 'ultra'
+  : /长焦|長焦|望远|望遠|tele|망원/i.test(l) ? 'tele'
+  : /三|triple|トリプル|트리플/i.test(l) ? 'triple'
+  : /双|雙|dual|デュアル|듀얼/i.test(l) ? 'dual'
+  : /后置|後置|back|rear|背面|후면/i.test(l) ? 'main' : 'other';
+async function listCams() {
+  if (cams.length) return;
+  const pre = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });  // 先拿权限，设备名才可见
+  pre.getTracks().forEach(t => t.stop());
+  const vids = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+  cams = vids.map(d => ({ id: d.deviceId, label: d.label, kind: kindOf(d.label) }))
+    .sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
+  mainBackId = (cams.find(c => c.kind === 'main') || cams.find(c => c.kind !== 'front') || {}).id || null;
+  ultraBackId = (cams.find(c => c.kind === 'ultra') || {}).id || null;
 }
-async function openLens(kind) {
-  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
-  if (!lenses.main) {   // 第一次：先拿一次权限，设备名才可见
-    const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } } });
-    s.getTracks().forEach(t => t.stop());
-    await findLenses().catch(() => {});
+function renderLensBar() {
+  const bar = $('lensBar');
+  bar.innerHTML = '';
+  for (const c of cams) {
+    const b = document.createElement('button');
+    b.textContent = KIND_NAME[c.kind] || c.label;
+    b.title = c.label;
+    if (c.id === camId) b.classList.add('primary');
+    if (mode === 'slam' && c.kind === 'front') { b.disabled = true; b.title = 'SLAM 只支持后置镜头'; b.style.opacity = .4; }
+    b.onclick = () => selectCam(c.id);
+    bar.append(b);
   }
-  const id = lenses[kind] || lenses.main;
+}
+async function selectCam(id) {
+  if (id === camId) return;
+  camId = id; lensKind = (cams.find(c => c.id === id) || {}).kind || 'main';
+  if (mode === 'slam') {   // 换镜头后重启引擎（摄像头重新打开），场景重新搭建
+    const exp = !['main'].includes(lensKind);
+    $('top').textContent = exp ? `${KIND_NAME[lensKind] || '该镜头'}（实验）：引擎按主摄标定，角色可能轻微滑动或对不准地面` : '已切回主摄';
+    try { XR8.stop(); } catch (_) {}
+    slamActor = null; slamCam = null;
+    XR8.run({ canvas: slamFeed, allowedDevices: XR8.XrConfig.device().MOBILE_AND_HEADSETS });
+  } else if (mode === 'cam') {
+    try { await openLens(id); } catch (e) { $('top').textContent = '切换镜头失败：' + e.message; }
+  }
+  renderLensBar();
+}
+async function openLens(id) {
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
   const video = { width: { ideal: 1920 }, height: { ideal: 1440 }, aspectRatio: { ideal: 4 / 3 } };
   if (id) video.deviceId = { exact: id }; else video.facingMode = { ideal: 'environment' };
   stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
-  lensKind = id === lenses.ultra && kind === 'ultra' ? 'ultra' : 'main';
-  const v = $('cam'); v.srcObject = stream; v.style.display = 'block'; await v.play().catch(() => {});
+  lensKind = (cams.find(c => c.id === id) || {}).kind || 'main';
+  const v = $('cam'); v.srcObject = stream; v.style.display = 'block';
+  v.style.transform = lensKind === 'front' ? 'scaleX(-1)' : '';   // 前置镜头像照镜子一样左右翻转
+  await v.play().catch(() => {});
   const fit = () => { if (!v.videoWidth) return setTimeout(fit, 100); layoutCam(); };
   fit();
-  $('lensBtn').textContent = lensKind === 'ultra' ? '主摄 1×' : '超广角 0.5×';
   const st = stream.getVideoTracks()[0];
-  $('camInfo').textContent = `${lensKind === 'ultra' ? '超广角' : '主摄'} · ${st.label || ''}`;
+  $('camInfo').textContent = `${st.label || ''} ${v.videoWidth || ''}`;
 }
 // 视频按原比例完整显示（上下留黑边），3D 画布和视频对齐同一块区域，视场角按镜头设置
 function layoutCam() {
@@ -214,9 +249,6 @@ function layoutCam() {
   const [longF, shortF] = LENS_FOV[lensKind];
   camera.aspect = w / h; camera.fov = h >= w ? longF : shortF; camera.updateProjectionMatrix();
 }
-$('lensBtn').onclick = async () => {
-  try { await openLens(lensKind === 'ultra' ? 'main' : 'ultra'); } catch (e) { $('top').textContent = '切换镜头失败：' + e.message; }
-};
 
 // 相机 AR 手势
 const ptrs = new Map(); let last = null, pinch0 = 0, scale0 = 1;
@@ -265,16 +297,10 @@ function patchCameraLabels() {
 }
 // 更直接的办法：引擎请求后置摄像头时，Safari 默认给「后置双广角镜头」这个虚拟组合镜头（低分辨率、视角窄）。
 // 先自己找到后置主摄的 deviceId，引擎每次要后置摄像头时都指定用它。只改请求里选哪颗镜头，分辨率等参数照引擎原样。
-let mainBackId = null, gumPatched = false;
+let mainBackId = null, slamFeed = null, gumPatched = false;
 const MAIN_BACK = d => d.kind === 'videoinput' && /后置|後置|背面|후면|back|rear/i.test(d.label) &&
   !/超广角|超廣角|双|雙|三|长焦|長焦|望远|望遠|ultra|dual|triple|tele|lidar|depth|超広角|デュアル|トリプル|초광각|듀얼|트리플|망원/i.test(d.label);
-async function findMainBack() {
-  const pre = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });  // 先拿权限，设备名才可见
-  pre.getTracks().forEach(t => t.stop());
-  const vids = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
-  window.__camLabels = vids.map(d => d.label);
-  mainBackId = (vids.find(MAIN_BACK) || {}).deviceId || null;
-}
+async function findMainBack() { await listCams(); }
 function patchGetUserMedia() {
   if (gumPatched || !navigator.mediaDevices?.getUserMedia) return;
   gumPatched = true;
@@ -285,8 +311,10 @@ function patchGetUserMedia() {
     const v = c && c.video;
     const front = v && typeof v === 'object' && JSON.stringify(v.facingMode || '').includes('user');
     const before = JSON.stringify(v);
-    if (mainBackId && v && !front) {
-      const nv = { ...(typeof v === 'object' ? v : {}), deviceId: { exact: mainBackId } };
+    const cur = cams.find(x => x.id === camId);
+    const want = cur && cur.kind !== 'front' ? camId : mainBackId;
+    if (want && v && !front) {
+      const nv = { ...(typeof v === 'object' ? v : {}), deviceId: { exact: want } };
       delete nv.facingMode;
       c = { ...c, video: nv };
     }
@@ -323,10 +351,11 @@ $('slamBtn').onclick = async () => {
   try { if (typeof DeviceMotionEvent !== 'undefined' && DeviceMotionEvent.requestPermission) await DeviceMotionEvent.requestPermission(); } catch (_) {}
   $('top').textContent = '正在加载 SLAM 引擎（约 6MB，首次稍慢）…';
   try { await findMainBack(); } catch (e) { $('top').textContent = '打不开摄像头：' + e.message; return; }
+  camId = mainBackId; lensKind = 'main';
   window.THREE = { ...THREE };              // 8th Wall 的 three.js 模块读全局 window.THREE
   try { await loadXR8(); } catch (e) { $('top').textContent = e.message + '，可改用「陀螺仪 AR」'; return; }
   renderer.setAnimationLoop(null); renderer.domElement.style.display = 'none';
-  const feed = document.createElement('canvas'); feed.id = 'camerafeed'; document.body.prepend(feed);
+  const feed = document.createElement('canvas'); feed.id = 'camerafeed'; document.body.prepend(feed); slamFeed = feed;
   // 画布尺寸要自己设（不设是默认 300×150）。按摄像头原始宽高比完整显示（像系统相机一样上下留黑边），
   // 铺满全屏会把 3:4 的摄像头画面左右裁掉约 40%，看起来像被放大。
   camAspect = 3 / 4;                        // 拿到真实视频尺寸前先按竖屏 3:4
@@ -373,6 +402,14 @@ $('slamBtn').onclick = async () => {
         XR8.XrController.updateCameraProjectionMatrix({ origin: c.position, facing: c.quaternion });
         slamActor.position.set(0, 0, -2.2);      // 起始时就在正前方 2.2 米，面向你
       },
+      // 超广角（实验）：引擎按主摄算投影，这里每帧把 3D 相机的视场角改成超广角的，角色大小才和画面对得上
+      onUpdate: () => {
+        if (!['ultra', 'tele'].includes(lensKind) || !slamCam || !slamFeed) return;   // 主摄用引擎自己的投影
+        const w = slamFeed.clientWidth, h = slamFeed.clientHeight;
+        slamCam.fov = h >= w ? LENS_FOV[lensKind][0] : LENS_FOV[lensKind][1];
+        slamCam.aspect = w / h; slamCam.near = 0.01; slamCam.far = 1000;
+        slamCam.updateProjectionMatrix();
+      },
       // 引擎打开摄像头后会给出视频元素：用真实宽高比调整画布，并显示摄像头实际规格（排查画面偏窄）
       onCameraStatusChange: ({ status, video, stream }) => {
         if (status !== 'hasVideo' || !video) return;
@@ -380,7 +417,7 @@ $('slamBtn').onclick = async () => {
           if (!video.videoWidth) return setTimeout(show, 200);
           camAspect = video.videoWidth / video.videoHeight; sizeFeed();
           const tr = (stream || video.srcObject)?.getVideoTracks?.()[0], st = tr?.getSettings?.() || {};
-          $('camInfo').textContent = `v12 · ${tr?.label || '摄像头'} ${video.videoWidth}×${video.videoHeight}`;
+          $('camInfo').textContent = `v14 · ${tr?.label || '摄像头'} ${video.videoWidth}×${video.videoHeight}`;
           setTimeout(() => { $('camInfo').textContent = ''; }, 6000);   // 几秒后自动隐藏，不挡画面
         };
         show();
@@ -422,7 +459,7 @@ $('exitBtn').onclick = () => { if (mode === 'slam') { try { XR8.stop(); } catch 
 function resetView() {
   if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
   removeEventListener('deviceorientation', onOrient); devQ = null;
-  $('cam').style.display = 'none'; scene.background = BG; $('camInfo').textContent = ''; $('lensBtn').classList.add('hide');
+  $('cam').style.display = 'none'; scene.background = BG; $('camInfo').textContent = ''; $('lensBar').classList.add('hide');
   for (const el of [$('cam'), renderer.domElement]) { el.style.cssText = el === $('cam') ? 'display:none' : ''; }
   renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight;
   actor.position.set(0, 0, 0); actor.rotation.set(0, 0, 0); actor.scale.setScalar(1); actor.visible = true;
