@@ -380,8 +380,8 @@ $('slamBtn').onclick = async () => {
           if (!video.videoWidth) return setTimeout(show, 200);
           camAspect = video.videoWidth / video.videoHeight; sizeFeed();
           const tr = (stream || video.srcObject)?.getVideoTracks?.()[0], st = tr?.getSettings?.() || {};
-          $('camInfo').textContent = `v11 · 摄像头 ${video.videoWidth}×${video.videoHeight}` + (tr?.label ? ` · ${tr.label}` : '')
-            + ` · 主摄ID ${mainBackId ? '已找到' : '未找到'} · 请求记录：${(window.__gumLog || []).join(' | ') || '无'}`;
+          $('camInfo').textContent = `v12 · ${tr?.label || '摄像头'} ${video.videoWidth}×${video.videoHeight}`;
+          setTimeout(() => { $('camInfo').textContent = ''; }, 6000);   // 几秒后自动隐藏，不挡画面
         };
         show();
       },
