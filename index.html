@@ -263,8 +263,36 @@ function patchCameraLabels() {
       : d);
   };
 }
+// 更直接的办法：引擎请求后置摄像头时，Safari 默认给「后置双广角镜头」这个虚拟组合镜头（低分辨率、视角窄）。
+// 先自己找到后置主摄的 deviceId，引擎每次要后置摄像头时都指定用它。只改请求里选哪颗镜头，分辨率等参数照引擎原样。
+let mainBackId = null, gumPatched = false;
+const MAIN_BACK = d => d.kind === 'videoinput' && /后置|後置|背面|후면|back|rear/i.test(d.label) &&
+  !/超广角|超廣角|双|雙|三|长焦|長焦|望远|望遠|ultra|dual|triple|tele|lidar|depth|超広角|デュアル|トリプル|초광각|듀얼|트리플|망원/i.test(d.label);
+async function findMainBack() {
+  const pre = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });  // 先拿权限，设备名才可见
+  pre.getTracks().forEach(t => t.stop());
+  const vids = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+  window.__camLabels = vids.map(d => d.label);
+  mainBackId = (vids.find(MAIN_BACK) || {}).deviceId || null;
+}
+function patchGetUserMedia() {
+  if (gumPatched || !navigator.mediaDevices?.getUserMedia) return;
+  gumPatched = true;
+  const orig = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  navigator.mediaDevices.getUserMedia = c => {
+    const v = c && c.video;
+    const front = v && typeof v === 'object' && JSON.stringify(v.facingMode || '').includes('user');
+    if (mainBackId && v && !front) {
+      const nv = { ...(typeof v === 'object' ? v : {}), deviceId: { exact: mainBackId } };
+      delete nv.facingMode;
+      c = { ...c, video: nv };
+    }
+    return orig(c);
+  };
+}
 function loadXR8() {
   patchCameraLabels();
+  patchGetUserMedia();
   if (window.XR8) return Promise.resolve();
   return new Promise((ok, fail) => {
     window.addEventListener('xrloaded', () => ok(), { once: true });
@@ -285,6 +313,7 @@ $('slamBtn').onclick = async () => {
   try { if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) await DeviceOrientationEvent.requestPermission(); } catch (_) {}
   try { if (typeof DeviceMotionEvent !== 'undefined' && DeviceMotionEvent.requestPermission) await DeviceMotionEvent.requestPermission(); } catch (_) {}
   $('top').textContent = '正在加载 SLAM 引擎（约 6MB，首次稍慢）…';
+  try { await findMainBack(); } catch (e) { $('top').textContent = '打不开摄像头：' + e.message; return; }
   window.THREE = { ...THREE };              // 8th Wall 的 three.js 模块读全局 window.THREE
   try { await loadXR8(); } catch (e) { $('top').textContent = e.message + '，可改用「陀螺仪 AR」'; return; }
   renderer.setAnimationLoop(null); renderer.domElement.style.display = 'none';
@@ -342,7 +371,7 @@ $('slamBtn').onclick = async () => {
           if (!video.videoWidth) return setTimeout(show, 200);
           camAspect = video.videoWidth / video.videoHeight; sizeFeed();
           const tr = (stream || video.srcObject)?.getVideoTracks?.()[0], st = tr?.getSettings?.() || {};
-          $('camInfo').textContent = `v9 · 摄像头 ${video.videoWidth}×${video.videoHeight}` + (tr?.label ? ` · ${tr.label}` : '')
+          $('camInfo').textContent = `v10 · 摄像头 ${video.videoWidth}×${video.videoHeight}` + (tr?.label ? ` · ${tr.label}` : '')
             + (window.__camLabels ? ` · 可用：${window.__camLabels.join(' / ')}` : '');
         };
         show();
