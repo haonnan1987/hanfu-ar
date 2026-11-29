@@ -249,12 +249,16 @@ function patchCameraLabels() {
   if (enumPatched || !navigator.mediaDevices?.enumerateDevices) return;
   enumPatched = true;
   const orig = navigator.mediaDevices.enumerateDevices.bind(navigator.mediaDevices);
-  const isMainBack = d => d.kind === 'videoinput' &&
-    (/^(后置相机|後置相機|背面カメラ|후면 카메라)$/.test(d.label.trim()));
+  // 中文 iOS 的叫法是「后置镜头」「后置双广角镜头」「后置超广角镜头」这类：
+  // 后置里排除超广角 / 双 / 三 / 长焦 / 深度镜头，剩下的就是主摄
+  const isMainBack = d => d.kind === 'videoinput' && /后置|後置|背面|후면|back|rear/i.test(d.label) &&
+    !/超广角|超廣角|双|雙|三|长焦|長焦|望远|望遠|ultra|dual|triple|tele|lidar|depth|超広角|デュアル|トリプル|望遠|초광각|듀얼|트리플|망원/i.test(d.label);
   navigator.mediaDevices.enumerateDevices = async () => {
     const list = await orig();
+    window.__camLabels = list.filter(d => d.kind === 'videoinput').map(d => d.label);
     if (list.some(d => d.label === 'Back Camera')) return list;
-    return list.map(d => isMainBack(d)
+    let done = false;   // 只改第一个匹配的主摄
+    return list.map(d => (!done && isMainBack(d) && (done = true))
       ? { deviceId: d.deviceId, groupId: d.groupId, kind: d.kind, label: 'Back Camera', toJSON() { return { ...this }; } }
       : d);
   };
@@ -338,7 +342,8 @@ $('slamBtn').onclick = async () => {
           if (!video.videoWidth) return setTimeout(show, 200);
           camAspect = video.videoWidth / video.videoHeight; sizeFeed();
           const tr = (stream || video.srcObject)?.getVideoTracks?.()[0], st = tr?.getSettings?.() || {};
-          $('camInfo').textContent = `摄像头 ${video.videoWidth}×${video.videoHeight}` + (st.zoom ? ` · zoom ${st.zoom}` : '') + (tr?.label ? ` · ${tr.label}` : '');
+          $('camInfo').textContent = `v9 · 摄像头 ${video.videoWidth}×${video.videoHeight}` + (tr?.label ? ` · ${tr.label}` : '')
+            + (window.__camLabels ? ` · 可用：${window.__camLabels.join(' / ')}` : '');
         };
         show();
       },
