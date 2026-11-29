@@ -206,7 +206,8 @@ function renderLensBar() {
     b.textContent = KIND_NAME[c.kind] || c.label;
     b.title = c.label;
     if (c.id === camId) b.classList.add('primary');
-    if (mode === 'slam' && c.kind === 'front') { b.disabled = true; b.title = 'SLAM 只支持后置镜头'; b.style.opacity = .4; }
+    // 实测：SLAM 只有主摄跟得住（超广角 / 双广角等跟踪不上，效果退化成陀螺仪），其他镜头在 SLAM 里置灰
+    if (mode === 'slam' && c.kind !== 'main') { b.disabled = true; b.title = 'SLAM 只支持主摄，其他镜头请用「陀螺仪 AR」'; b.style.opacity = .4; }
     b.onclick = () => selectCam(c.id);
     bar.append(b);
   }
@@ -417,7 +418,7 @@ $('slamBtn').onclick = async () => {
           if (!video.videoWidth) return setTimeout(show, 200);
           camAspect = video.videoWidth / video.videoHeight; sizeFeed();
           const tr = (stream || video.srcObject)?.getVideoTracks?.()[0], st = tr?.getSettings?.() || {};
-          $('camInfo').textContent = `v14 · ${tr?.label || '摄像头'} ${video.videoWidth}×${video.videoHeight}`;
+          $('camInfo').textContent = `v15 · ${tr?.label || '摄像头'} ${video.videoWidth}×${video.videoHeight}`;
           setTimeout(() => { $('camInfo').textContent = ''; }, 6000);   // 几秒后自动隐藏，不挡画面
         };
         show();
