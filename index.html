@@ -241,7 +241,26 @@ renderer.domElement.addEventListener('pointerup', up); renderer.domElement.addEv
 const XR8_URL = 'https://cdn.jsdelivr.net/npm/@8thwall/engine-binary@1.0.0/dist/xr.js';
 const SLAM_EYE = 1.4;                       // responsive 模式：起始相机高 1.4，地面 y=0，单位约等于米
 let slamActor = null, slamCam = null, slamFloor = null, camAspect = 3 / 4, sizeFeed = () => {};
+// 中文系统兼容：引擎在 iOS 上按英文名 "Back Camera" 找后置主摄，中文系统叫「后置相机」，
+// 找不到就会退而用列表第二个设备（常是「后置双广角镜头」，低分辨率、视角窄、标定对不上）。
+// 这里只把主摄的显示名告诉引擎为 "Back Camera"，其他设备原样返回，不改动引擎本身。
+let enumPatched = false;
+function patchCameraLabels() {
+  if (enumPatched || !navigator.mediaDevices?.enumerateDevices) return;
+  enumPatched = true;
+  const orig = navigator.mediaDevices.enumerateDevices.bind(navigator.mediaDevices);
+  const isMainBack = d => d.kind === 'videoinput' &&
+    (/^(后置相机|後置相機|背面カメラ|후면 카메라)$/.test(d.label.trim()));
+  navigator.mediaDevices.enumerateDevices = async () => {
+    const list = await orig();
+    if (list.some(d => d.label === 'Back Camera')) return list;
+    return list.map(d => isMainBack(d)
+      ? { deviceId: d.deviceId, groupId: d.groupId, kind: d.kind, label: 'Back Camera', toJSON() { return { ...this }; } }
+      : d);
+  };
+}
 function loadXR8() {
+  patchCameraLabels();
   if (window.XR8) return Promise.resolve();
   return new Promise((ok, fail) => {
     window.addEventListener('xrloaded', () => ok(), { once: true });
