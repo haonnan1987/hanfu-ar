@@ -44,6 +44,7 @@
   <button id="xrBtn" class="hide">原生 AR</button>
   <button id="camBtn">陀螺仪 AR</button>
   <button id="spin">自动旋转</button>
+  <button id="lensBtn" class="hide">超广角 0.5×</button>
   <button id="recenter" class="hide">放到正前方</button>
   <button id="rotL" class="hide">↺ 30°</button>
   <button id="rotR" class="hide">↻ 30°</button>
@@ -86,7 +87,8 @@ splat.initialized.then(() => $('status').remove()).catch(e => { $('status').text
 const orbit = new OrbitControls(camera, renderer.domElement);
 orbit.target.set(0, 0.85, 0); orbit.enableDamping = true; orbit.minDistance = 0.8; orbit.maxDistance = 8; orbit.update();
 
-let mode = 'view';                         // view | xr | cam
+let mode = 'view';                         // view | xr | cam | slam
+let lenses = {};                           // 陀螺仪模式可用的后置镜头 { main, ultra }
 let spinning = false;
 $('spin').onclick = () => { spinning = !spinning; $('spin').classList.toggle('primary', spinning); };
 
@@ -94,7 +96,7 @@ function ui(m) {
   mode = m;
   const show = (id, on) => $(id).classList.toggle('hide', !on);
   show('slamBtn', m === 'view'); show('xrBtn', m === 'view' && xrOK); show('camBtn', m === 'view'); show('spin', m === 'view');
-  show('recenter', m === 'cam' || m === 'slam'); show('rotL', m !== 'view'); show('rotR', m !== 'view'); show('exitBtn', m !== 'view');
+  show('recenter', m === 'cam' || m === 'slam'); show('lensBtn', m === 'cam' && !!lenses.ultra); show('rotL', m !== 'view'); show('rotR', m !== 'view'); show('exitBtn', m !== 'view');
   orbit.enabled = m === 'view';
 }
 
@@ -159,17 +161,61 @@ $('camBtn').onclick = async () => {
       await DeviceOrientationEvent.requestPermission();   // iPhone 必须在点击里申请陀螺仪权限
     }
   } catch (_) {}
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
-  } catch (e) { $('top').textContent = '打不开摄像头：' + e.message + '（需要 HTTPS 并允许相机权限）'; return; }
-  const v = $('cam'); v.srcObject = stream; v.style.display = 'block'; await v.play().catch(() => {});
+  try { await openLens('main'); }
+  catch (e) { $('top').textContent = '打不开摄像头：' + e.message + '（需要 HTTPS 并允许相机权限）'; return; }
   addEventListener('deviceorientation', onOrient);
   scene.background = null; spinning = false; $('spin').classList.remove('primary');
-  camera.fov = 60; camera.position.set(0, EYE, 0); camera.quaternion.identity(); camera.updateProjectionMatrix();
+  camera.position.set(0, EYE, 0); camera.quaternion.identity();
   dist = 2.4; actor.scale.setScalar(1);
   ui('cam');
+  $('lensBtn').classList.toggle('hide', !lenses.ultra);
   setTimeout(placeAhead, 300);
   $('top').textContent = '转动手机环顾 · 左右拖转身 · 上下拖远近 · 双指缩放';
+};
+
+// ---- 镜头：主摄用 4:3 全传感器高分辨率（和系统相机「照片」视野一致），有超广角就可以切换 ----
+// 35mm 等效焦距 → 长边 / 短边视场角（度）：主摄约 26mm，超广角约 13mm
+const LENS_FOV = { main: [69.4, 49.6], ultra: [108, 85] };
+let lensKind = 'main';
+async function findLenses() {
+  const ds = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+  const back = ds.filter(d => /back|rear|environment|后置|後置/i.test(d.label));
+  lenses = {
+    main: (back.find(d => /^(back camera|后置相机|後置相機)$/i.test(d.label.trim())) || back.find(d => !/ultra|超广角|超廣角|tele|长焦|長焦|dual|triple|双|三/i.test(d.label)) || back[0] || {}).deviceId,
+    ultra: (back.find(d => /ultra ?wide|超广角|超廣角/i.test(d.label)) || {}).deviceId,
+  };
+}
+async function openLens(kind) {
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  if (!lenses.main) {   // 第一次：先拿一次权限，设备名才可见
+    const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } } });
+    s.getTracks().forEach(t => t.stop());
+    await findLenses().catch(() => {});
+  }
+  const id = lenses[kind] || lenses.main;
+  const video = { width: { ideal: 1920 }, height: { ideal: 1440 }, aspectRatio: { ideal: 4 / 3 } };
+  if (id) video.deviceId = { exact: id }; else video.facingMode = { ideal: 'environment' };
+  stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+  lensKind = id === lenses.ultra && kind === 'ultra' ? 'ultra' : 'main';
+  const v = $('cam'); v.srcObject = stream; v.style.display = 'block'; await v.play().catch(() => {});
+  const fit = () => { if (!v.videoWidth) return setTimeout(fit, 100); layoutCam(); };
+  fit();
+  $('lensBtn').textContent = lensKind === 'ultra' ? '主摄 1×' : '超广角 0.5×';
+  const st = stream.getVideoTracks()[0];
+  $('camInfo').textContent = `${lensKind === 'ultra' ? '超广角' : '主摄'} · ${st.label || ''}`;
+}
+// 视频按原比例完整显示（上下留黑边），3D 画布和视频对齐同一块区域，视场角按镜头设置
+function layoutCam() {
+  const v = $('cam'), a = (v.videoWidth / v.videoHeight) || 3 / 4;
+  const w = Math.min(innerWidth, innerHeight * a), h = w / a, left = (innerWidth - w) / 2, top = (innerHeight - h) / 2;
+  for (const el of [v, renderer.domElement]) Object.assign(el.style, { width: w + 'px', height: h + 'px', left: left + 'px', top: top + 'px', inset: 'auto' });
+  v.style.objectFit = 'contain';
+  renderer.setSize(w, h, false);
+  const [longF, shortF] = LENS_FOV[lensKind];
+  camera.aspect = w / h; camera.fov = h >= w ? longF : shortF; camera.updateProjectionMatrix();
+}
+$('lensBtn').onclick = async () => {
+  try { await openLens(lensKind === 'ultra' ? 'main' : 'ultra'); } catch (e) { $('top').textContent = '切换镜头失败：' + e.message; }
 };
 
 // 相机 AR 手势
@@ -314,7 +360,9 @@ $('exitBtn').onclick = () => { if (mode === 'slam') { try { XR8.stop(); } catch 
 function resetView() {
   if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
   removeEventListener('deviceorientation', onOrient); devQ = null;
-  $('cam').style.display = 'none'; scene.background = BG;
+  $('cam').style.display = 'none'; scene.background = BG; $('camInfo').textContent = ''; $('lensBtn').classList.add('hide');
+  for (const el of [$('cam'), renderer.domElement]) { el.style.cssText = el === $('cam') ? 'display:none' : ''; }
+  renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight;
   actor.position.set(0, 0, 0); actor.rotation.set(0, 0, 0); actor.scale.setScalar(1); actor.visible = true;
   camera.fov = 40; camera.position.set(0, 1.0, 3.6); camera.updateProjectionMatrix(); orbit.target.set(0, 0.85, 0); orbit.update();
   $('top').textContent = VIEW_HINT; ui('view');
@@ -330,7 +378,10 @@ renderer.setAnimationLoop((t, frame) => {
   else if (mode === 'cam' && devQ) camera.quaternion.slerp(devQ, 0.5);   // 轻微平滑，去掉陀螺仪抖动
   renderer.render(scene, camera);
 });
-addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+addEventListener('resize', () => {
+  if (mode === 'cam') return layoutCam();
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight);
+});
 </script>
 </body>
 </html>
