@@ -38,7 +38,7 @@
 <video id="cam" playsinline muted autoplay></video>
 <div id="status">加载模型中（约 2MB）…</div>
 <div id="top" class="hud">拖动旋转 · 双指缩放 · 点下方按钮把她放进你的房间</div>
-<div id="camInfo" style="position:fixed;left:0;right:0;bottom:calc(max(16px,env(safe-area-inset-bottom)) + 64px);text-align:center;color:#9aa0a8;font-size:11px;z-index:2;pointer-events:none"></div>
+<div id="camInfo" style="position:fixed;left:0;right:0;bottom:calc(max(16px,env(safe-area-inset-bottom)) + 64px);text-align:center;color:#9aa0a8;font-size:11px;z-index:2;pointer-events:none;padding:0 12px;word-break:break-all"></div>
 <div id="bottom" class="hud">
   <button id="slamBtn" class="primary">SLAM AR</button>
   <button id="xrBtn" class="hide">原生 AR</button>
@@ -278,17 +278,26 @@ async function findMainBack() {
 function patchGetUserMedia() {
   if (gumPatched || !navigator.mediaDevices?.getUserMedia) return;
   gumPatched = true;
-  const orig = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-  navigator.mediaDevices.getUserMedia = c => {
+  const proto = Object.getPrototypeOf(navigator.mediaDevices);
+  const origFn = proto.getUserMedia;
+  window.__gumLog = [];
+  const wrapped = function (c) {
     const v = c && c.video;
     const front = v && typeof v === 'object' && JSON.stringify(v.facingMode || '').includes('user');
+    const before = JSON.stringify(v);
     if (mainBackId && v && !front) {
       const nv = { ...(typeof v === 'object' ? v : {}), deviceId: { exact: mainBackId } };
       delete nv.facingMode;
       c = { ...c, video: nv };
     }
-    return orig(c);
+    const p = origFn.call(navigator.mediaDevices, c);
+    p.then(s => window.__gumLog.push(`${before} → ${s.getVideoTracks()[0]?.label || '无视频'}`),
+           e => window.__gumLog.push(`${before} → 失败 ${e.name}`));
+    return p;
   };
+  // 实例和原型上都换掉，确保引擎无论怎么调用都会经过这里
+  try { proto.getUserMedia = wrapped; } catch (_) {}
+  try { navigator.mediaDevices.getUserMedia = wrapped; } catch (_) {}
 }
 function loadXR8() {
   patchCameraLabels();
@@ -371,8 +380,8 @@ $('slamBtn').onclick = async () => {
           if (!video.videoWidth) return setTimeout(show, 200);
           camAspect = video.videoWidth / video.videoHeight; sizeFeed();
           const tr = (stream || video.srcObject)?.getVideoTracks?.()[0], st = tr?.getSettings?.() || {};
-          $('camInfo').textContent = `v10 · 摄像头 ${video.videoWidth}×${video.videoHeight}` + (tr?.label ? ` · ${tr.label}` : '')
-            + (window.__camLabels ? ` · 可用：${window.__camLabels.join(' / ')}` : '');
+          $('camInfo').textContent = `v11 · 摄像头 ${video.videoWidth}×${video.videoHeight}` + (tr?.label ? ` · ${tr.label}` : '')
+            + ` · 主摄ID ${mainBackId ? '已找到' : '未找到'} · 请求记录：${(window.__gumLog || []).join(' | ') || '无'}`;
         };
         show();
       },
