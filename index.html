@@ -59,6 +59,8 @@ import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 const $ = id => document.getElementById(id);
 // 线上默认走 jsDelivr 的 GitHub 加速（国内比 GitHub Pages 快得多），本地预览用同目录文件
 const CDN_PLY = 'https://cdn.jsdelivr.net/gh/haonnan1987/hanfu-ar@187382da32c32b4044dbe5b822f488e4a7640d7a/hanfu.ply';
+// ?view=bust：上半身模型，预览镜头对准胸口以上、拉近；不带参数时同全身
+const VIEW = new URLSearchParams(location.search).get('view') === 'bust' ? { ty: 1.32, cy: 1.4, cz: 1.5, min: 0.35 } : { ty: 0.85, cy: 1.0, cz: 3.6, min: 0.8 };
 const SRC = new URLSearchParams(location.search).get('src') || (location.hostname.endsWith('github.io') ? CDN_PLY : 'hanfu.ply');
 const BG = new THREE.Color(0x121418);
 const VIEW_HINT = '拖动旋转 · 双指缩放 · 点下方按钮把她放进你的房间';
@@ -72,7 +74,7 @@ document.body.append(renderer.domElement);
 const scene = new THREE.Scene();
 scene.background = BG;
 const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.01, 100);
-camera.position.set(0, 1.0, 3.6);
+camera.position.set(0, VIEW.cy, VIEW.cz);
 scene.add(new SparkRenderer({ renderer }));
 
 const actor = new THREE.Group();           // 放置 / 旋转 / 缩放都作用在这个组上
@@ -86,7 +88,7 @@ actor.add(splat);
 splat.initialized.then(() => $('status').remove()).catch(e => { $('status').textContent = '模型加载失败：' + e.message; });
 
 const orbit = new OrbitControls(camera, renderer.domElement);
-orbit.target.set(0, 0.85, 0); orbit.enableDamping = true; orbit.minDistance = 0.8; orbit.maxDistance = 8; orbit.update();
+orbit.target.set(0, VIEW.ty, 0); orbit.enableDamping = true; orbit.minDistance = VIEW.min; orbit.maxDistance = 8; orbit.update();
 
 let mode = 'view';                         // view | xr | cam | slam
 let lenses = {};                           // 陀螺仪模式可用的后置镜头 { main, ultra }
@@ -464,7 +466,7 @@ function resetView() {
   for (const el of [$('cam'), renderer.domElement]) { el.style.cssText = el === $('cam') ? 'display:none' : ''; }
   renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight;
   actor.position.set(0, 0, 0); actor.rotation.set(0, 0, 0); actor.scale.setScalar(1); actor.visible = true;
-  camera.fov = 40; camera.position.set(0, 1.0, 3.6); camera.updateProjectionMatrix(); orbit.target.set(0, 0.85, 0); orbit.update();
+  camera.fov = 40; camera.position.set(0, VIEW.cy, VIEW.cz); camera.updateProjectionMatrix(); orbit.target.set(0, VIEW.ty, 0); orbit.update();
   $('top').textContent = VIEW_HINT; ui('view');
 }
 
