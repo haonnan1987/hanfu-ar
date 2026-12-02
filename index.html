@@ -37,7 +37,7 @@
 </head>
 <body>
 <video id="cam" playsinline muted autoplay></video>
-<div id="status">加载模型中（约 2MB）…</div>
+<div id="status">加载模型中…</div>
 <div id="top" class="hud">拖动旋转 · 双指缩放 · 点下方按钮把她放进你的房间</div>
 <div id="camInfo" style="position:fixed;left:0;right:0;bottom:calc(max(16px,env(safe-area-inset-bottom)) + 120px);text-align:center;color:#9aa0a8;font-size:11px;z-index:2;pointer-events:none;padding:0 12px;word-break:break-all"></div>
 <div id="lensBar" class="hide" style="position:fixed;left:50%;transform:translateX(-50%);bottom:calc(max(16px,env(safe-area-inset-bottom)) + 70px);z-index:2;display:flex;gap:6px;flex-wrap:wrap;justify-content:center;width:min(560px,calc(100% - 32px))"></div>
@@ -61,7 +61,12 @@ const $ = id => document.getElementById(id);
 const CDN_PLY = 'https://cdn.jsdelivr.net/gh/haonnan1987/hanfu-ar@187382da32c32b4044dbe5b822f488e4a7640d7a/hanfu.ply';
 // ?view=bust：上半身模型，预览镜头对准胸口以上、拉近；不带参数时同全身
 const VIEW = new URLSearchParams(location.search).get('view') === 'bust' ? { ty: 1.32, cy: 1.4, cz: 1.5, min: 0.35 } : { ty: 0.85, cy: 1.0, cz: 3.6, min: 0.8 };
-const SRC = new URLSearchParams(location.search).get('src') || (location.hostname.endsWith('github.io') ? CDN_PLY : 'hanfu.ply');
+// ?src=文件名：线上同样走 jsDelivr（按下面这个提交号取文件，之前所有模型都在这个提交里；新上传的模型要更新它）
+const SRC_REF = '2c64647ee8d0c02bca15e0823e7774ff6fc328e2';
+const SRC_PARAM = new URLSearchParams(location.search).get('src');
+const SRC = SRC_PARAM
+  ? (location.hostname.endsWith('github.io') && !SRC_PARAM.includes('/') ? `https://cdn.jsdelivr.net/gh/haonnan1987/hanfu-ar@${SRC_REF}/${SRC_PARAM}` : SRC_PARAM)
+  : (location.hostname.endsWith('github.io') ? CDN_PLY : 'hanfu.ply');
 const BG = new THREE.Color(0x121418);
 const VIEW_HINT = '拖动旋转 · 双指缩放 · 点下方按钮把她放进你的房间';
 
