@@ -64,9 +64,44 @@ const VIEW = new URLSearchParams(location.search).get('view') === 'bust' ? { ty:
 // ?src=文件名：线上同样走 jsDelivr（按下面这个提交号取文件，之前所有模型都在这个提交里；新上传的模型要更新它）
 const SRC_REF = 'b9d0857b30088595aaf38dbd3db1d10ec3229f74';
 const SRC_PARAM = new URLSearchParams(location.search).get('src');
-const SRC = SRC_PARAM
-  ? (location.hostname.endsWith('github.io') && !SRC_PARAM.includes('/') ? `https://cdn.jsdelivr.net/gh/haonnan1987/hanfu-ar@${SRC_REF}/${SRC_PARAM}` : SRC_PARAM)
-  : (location.hostname.endsWith('github.io') ? CDN_PLY : 'hanfu.ply');
+const ONLINE = location.hostname.endsWith('github.io');
+const SRC_NAME = SRC_PARAM || 'hanfu.ply';
+// 候选下载地址：jsDelivr（两个节点）→ GitHub 原站；本地预览直接用同目录文件
+const SRC_LIST = !ONLINE || (SRC_PARAM && SRC_PARAM.includes('/')) ? [SRC_PARAM || 'hanfu.ply']
+  : SRC_PARAM ? [`https://cdn.jsdelivr.net/gh/haonnan1987/hanfu-ar@${SRC_REF}/${SRC_PARAM}`,
+                 `https://fastly.jsdelivr.net/gh/haonnan1987/hanfu-ar@${SRC_REF}/${SRC_PARAM}`, SRC_PARAM]
+  : [CDN_PLY, CDN_PLY.replace('cdn.jsdelivr.net', 'fastly.jsdelivr.net'), 'hanfu.ply'];
+const SRC = SRC_LIST[0];
+const SRC_TYPE = SRC_NAME.toLowerCase().endsWith('.splat') ? 'splat' : SRC_NAME.toLowerCase().endsWith('.spz') ? 'spz' : 'ply';
+// 自己下载：显示进度；15 秒没开始、或中途停住 20 秒，就换下一个地址
+async function fetchModel(urls) {
+  const st = document.getElementById('status');
+  for (let k = 0; k < urls.length; k++) {
+    const url = urls[k], src = url.includes('jsdelivr') ? (url.includes('fastly') ? 'jsDelivr 备用节点' : 'jsDelivr') : 'GitHub';
+    const ctrl = new AbortController(); let timer = setTimeout(() => ctrl.abort(), 15000);
+    try {
+      st.textContent = `连接中（${src}）…`;
+      const r = await fetch(url, { signal: ctrl.signal });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const total = +r.headers.get('content-length') || 0, reader = r.body.getReader(), parts = []; let got = 0;
+      for (;;) {
+        clearTimeout(timer); timer = setTimeout(() => ctrl.abort(), 20000);
+        const { done, value } = await reader.read(); if (done) break;
+        parts.push(value); got += value.length;
+        st.textContent = `加载模型中（${src}）${(got / 1e6).toFixed(1)}${total ? ' / ' + (total / 1e6).toFixed(1) : ''} MB`;
+      }
+      clearTimeout(timer);
+      const buf = new Uint8Array(got); let o = 0; for (const p of parts) { buf.set(p, o); o += p.length; }
+      st.textContent = '解析模型中…';
+      return buf;
+    } catch (e) {
+      clearTimeout(timer); console.warn('模型下载失败', url, e);
+      if (k === urls.length - 1) { st.textContent = '模型加载失败：网络太慢或连不上（' + (e.name === 'AbortError' ? '超时' : e.message) + '），请换个网络再试'; throw e; }
+    }
+  }
+}
+const MODEL_BYTES = await fetchModel(SRC_LIST);
+const newSplat = () => new SplatMesh({ fileBytes: MODEL_BYTES.slice(), fileType: SRC_TYPE });
 const BG = new THREE.Color(0x121418);
 const VIEW_HINT = '拖动旋转 · 双指缩放 · 点下方按钮把她放进你的房间';
 
@@ -88,7 +123,7 @@ const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.42, 48),
   new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, depthWrite: false }));
 shadow.rotation.x = -Math.PI / 2; shadow.position.y = 0.002;
 actor.add(shadow);
-const splat = new SplatMesh({ url: SRC });
+const splat = newSplat();
 actor.add(splat);
 splat.initialized.then(() => $('status').remove()).catch(e => { $('status').textContent = '模型加载失败：' + e.message; });
 
@@ -402,7 +437,7 @@ $('slamBtn').onclick = async () => {
         s.add(new SparkRenderer({ renderer: r }));
         slamActor = new THREE.Group();
         const sh = shadow.clone(); sh.material = shadow.material.clone(); slamActor.add(sh);
-        slamActor.add(new SplatMesh({ url: SRC }));
+        slamActor.add(newSplat());
         s.add(slamActor);
         slamFloor = new THREE.Mesh(new THREE.PlaneGeometry(200, 200).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ visible: false }));
         s.add(slamFloor);
