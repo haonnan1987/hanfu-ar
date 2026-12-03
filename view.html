@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>高斯模型查看（高清）</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #6b6b66; font-family: -apple-system, "PingFang SC", sans-serif; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; }
+  #status { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); color: #fff; background: rgba(0,0,0,.45); padding: 10px 16px; border-radius: 10px; font-size: 14px; }
+  #bar { position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; gap: 8px; }
+  #bar button { border: 1px solid rgba(255,255,255,.25); background: rgba(20,22,26,.7); color: #fff; padding: 9px 14px; border-radius: 10px; font-size: 14px; }
+  #info { position: fixed; left: 8px; top: calc(8px + env(safe-area-inset-top)); color: rgba(255,255,255,.6); font-size: 11px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="status">正在初始化渲染器…</div>
+<div id="info"></div>
+<div id="bar"><button id="reset">回到正面</button><button id="swing">左右摆动</button><button id="ar">AR 模式</button></div>
+<script type="module">
+// 渲染方式照搬 OOOSplat（ooolabdev/ooosplat html-viewer）：PlayCanvas 2.21 统一 gsplat 渲染、WebGPU 优先、
+// 按设备真实像素比渲染（不封顶 2 倍）、sRGB + 线性色调映射、CPU 深度排序、球谐颜色每帧按视角更新。
+// 默认镜头 = 训练相机（正面、脸部高度、长焦），拖动在训练相机覆盖的范围内转动。
+// 参数：?src=模型.ply  &bg=6b6b66（背景色）
+import * as pc from 'https://cdn.jsdelivr.net/npm/playcanvas@2.21.4/build/playcanvas.mjs';
+
+const QS = new URLSearchParams(location.search);
+const SRC_REF = '15111bc5696c6ee6d3e4a41ee770d944f1591b02';
+const SRC = QS.get('src') || 'person_v9_front.ply';
+const ONLINE = location.hostname.endsWith('github.io');
+const URLS = ONLINE && !SRC.includes('/')
+  ? [`https://fastly.jsdelivr.net/gh/haonnan1987/hanfu-ar@${SRC_REF}/${SRC}`, `https://cdn.jsdelivr.net/gh/haonnan1987/hanfu-ar@${SRC_REF}/${SRC}`, SRC]
+  : [SRC];
+const BG = '#' + (QS.get('bg') || '6b6b66');
+document.body.style.background = BG;
+// 训练相机（AR 坐标：+Y 上、脸朝 +Z、米）：位置、注视点、竖直视场角。半身像 person_v9 的正面训练帧
+const REF = { pos: [-0.057, 1.453, 1.73], target: [0.033, 1.363, 0.0], fov: 20.9, fit: [0.7, 0.78] };
+const LIMIT = { yaw: 70, pitchUp: 12, pitchDown: 15, minDist: 0.7, maxDist: 4 };
+
+const $ = id => document.getElementById(id);
+const canvas = $('c');
+
+async function fetchModel() {
+  for (let k = 0; k < URLS.length; k++) {
+    try {
+      const r = await fetch(URLS[k]);
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const total = +r.headers.get('content-length') || 0, reader = r.body.getReader(), parts = []; let got = 0;
+      for (;;) {
+        const { done, value } = await reader.read(); if (done) break;
+        parts.push(value); got += value.length;
+        $('status').textContent = `加载模型 ${(got / 1e6).toFixed(1)}${total ? ' / ' + (total / 1e6).toFixed(1) : ''} MB`;
+      }
+      return new Blob(parts);
+    } catch (e) { console.warn('下载失败', URLS[k], e); if (k === URLS.length - 1) throw e; }
+  }
+}
+
+const device = await pc.createGraphicsDevice(canvas, { deviceTypes: [pc.DEVICETYPE_WEBGPU, pc.DEVICETYPE_WEBGL2], antialias: false, powerPreference: 'high-performance' });
+const app = new pc.Application(canvas, { graphicsDevice: device });
+app.scene.gsplatCentersEnabled = true;
+app.scene.gsplat.renderer = pc.GSPLAT_RENDERER_RASTER_CPU_SORT;   // OOOSplat：GPU 排序在部分模型上叠加顺序不对，用 CPU 排序
+app.scene.gsplat.colorUpdateAngle = 0;                           // 球谐颜色随视角实时更新
+
+// 画布按物理像素渲染（OOOSplat 的 configureViewerResolution）
+function resize() {
+  const w = Math.max(1, innerWidth), h = Math.max(1, innerHeight);
+  const lim = Math.min(device.maxTextureSize, device.maxRenderBufferSize || Infinity);
+  device.maxPixelRatio = Math.min(devicePixelRatio || 1, lim / w, lim / h);
+  app.setCanvasResolution(pc.RESOLUTION_AUTO, w, h);
+  app.resizeCanvas(w, h);
+  camera.camera.fov = fitFov();
+  app.renderNextFrame = true;
+}
+app.setCanvasFillMode(pc.FILLMODE_FILL_WINDOW, innerWidth, innerHeight);
+
+const bg = new pc.Color(); bg.fromString(BG);
+const camera = new pc.Entity('camera');
+camera.addComponent('camera', { clearColor: bg, fov: REF.fov, nearClip: 0.01, farClip: 100, gammaCorrection: pc.GAMMA_SRGB, toneMapping: pc.TONEMAP_LINEAR });
+app.root.addChild(camera);
+
+// 视场角：至少框住 fit 的宽高（米，在训练相机距离处），横屏时不小于训练相机的视场角
+const T = new pc.Vec3(...REF.target), P0 = new pc.Vec3(...REF.pos);
+const D0 = P0.clone().sub(T).length();
+function fitFov() {
+  const a = innerWidth / innerHeight;
+  const need = Math.max(REF.fit[1] / 2, REF.fit[0] / 2 / a) / D0;
+  return Math.max(REF.fov, 2 * Math.atan(need) * 180 / Math.PI);
+}
+
+// 环绕：以训练相机为 0 点的偏航/俯仰/距离
+const off0 = P0.clone().sub(T);
+const yaw0 = Math.atan2(off0.x, off0.z) * 180 / Math.PI, pitch0 = Math.asin(off0.y / D0) * 180 / Math.PI;
+let yaw = 0, pitch = 0, dist = D0, swing = false, t0 = 0;
+function place() {
+  const y = (yaw0 + yaw) * Math.PI / 180, p = (pitch0 + pitch) * Math.PI / 180;
+  camera.setPosition(T.x + dist * Math.cos(p) * Math.sin(y), T.y + dist * Math.sin(p), T.z + dist * Math.cos(p) * Math.cos(y));
+  camera.lookAt(T);
+  app.renderNextFrame = true;
+}
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const ptrs = new Map(); let pinch0 = 0, dist0 = D0;
+canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]); swing = false;
+  if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch0 = Math.hypot(a[0] - b[0], a[1] - b[1]); dist0 = dist; } });
+canvas.addEventListener('pointermove', e => {
+  if (!ptrs.has(e.pointerId)) return;
+  const prev = ptrs.get(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]);
+  if (ptrs.size === 1) {
+    yaw = clamp(yaw - (e.clientX - prev[0]) * 0.25, -LIMIT.yaw, LIMIT.yaw);
+    pitch = clamp(pitch + (e.clientY - prev[1]) * 0.2, -LIMIT.pitchDown, LIMIT.pitchUp);
+  } else if (ptrs.size === 2) {
+    const [a, b] = [...ptrs.values()];
+    dist = clamp(dist0 * pinch0 / Math.max(1, Math.hypot(a[0] - b[0], a[1] - b[1])), LIMIT.minDist, LIMIT.maxDist);
+  }
+  place();
+});
+const up = e => ptrs.delete(e.pointerId);
+canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
+canvas.addEventListener('wheel', e => { e.preventDefault(); dist = clamp(dist * Math.exp(e.deltaY * 0.001), LIMIT.minDist, LIMIT.maxDist); place(); }, { passive: false });
+$('reset').onclick = () => { yaw = pitch = 0; dist = D0; swing = false; place(); };
+$('swing').onclick = () => { swing = !swing; t0 = performance.now(); };
+$('ar').onclick = () => { location.href = 'index.html?src=' + encodeURIComponent(SRC) + '&view=front'; };
+app.on('update', () => { if (swing) { yaw = Math.sin((performance.now() - t0) / 1000 * 0.6) * LIMIT.yaw * 0.75; place(); } });
+
+addEventListener('resize', resize);
+resize(); place();
+
+$('status').textContent = '加载模型…';
+const blob = await fetchModel();
+$('status').textContent = '解析模型…';
+const url = URL.createObjectURL(blob);
+const asset = new pc.Asset('model', 'gsplat', { url, filename: 'model.ply' }, { reorder: false });
+app.assets.add(asset);
+await new Promise((res, rej) => { asset.once('load', res); asset.once('error', rej); app.assets.load(asset); });
+URL.revokeObjectURL(url);
+const splat = new pc.Entity('splat');
+splat.addComponent('gsplat', { asset, unified: true });
+app.root.addChild(splat);
+app.start();
+$('status').remove();
+$('info').textContent = `${device.isWebGPU ? 'WebGPU' : 'WebGL2'} · 像素比 ${device.maxPixelRatio.toFixed(2)} · ${asset.resource.numSplats ?? ''}`;
+</script>
+</body>
+</html>
