@@ -70,7 +70,7 @@ const VIEW = { bust: { ty: 1.32, cy: 1.4, cz: 1.5, min: 0.35 },
 const viewFov = () => { if (!VIEW.fit) return 40; const a = innerWidth / innerHeight, d = Math.hypot(VIEW.cz, VIEW.cy - VIEW.ty);
   return 2 * Math.atan(Math.max(VIEW.fit[1] / 2, VIEW.fit[0] / 2 / a) / d) * 180 / Math.PI; };
 // ?src=文件名：线上同样走 jsDelivr（按下面这个提交号取文件，之前所有模型都在这个提交里；新上传的模型要更新它）
-const SRC_REF = '15111bc5696c6ee6d3e4a41ee770d944f1591b02';
+const SRC_REF = '1e139089d1acf3e2766437498073937853d872d1';
 const SRC_PARAM = new URLSearchParams(location.search).get('src');
 const ONLINE = location.hostname.endsWith('github.io');
 const SRC_NAME = SRC_PARAM || 'hanfu.ply';

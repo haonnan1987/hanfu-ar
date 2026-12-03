@@ -26,8 +26,8 @@
 import * as pc from 'https://cdn.jsdelivr.net/npm/playcanvas@2.21.4/build/playcanvas.mjs';
 
 const QS = new URLSearchParams(location.search);
-const SRC_REF = '15111bc5696c6ee6d3e4a41ee770d944f1591b02';
-const SRC = QS.get('src') || 'person_v9_front.ply';
+const SRC_REF = '1e139089d1acf3e2766437498073937853d872d1';
+const SRC = QS.get('src') || 'person_clean.ply';
 const ONLINE = location.hostname.endsWith('github.io');
 const URLS = ONLINE && !SRC.includes('/')
   ? [`https://fastly.jsdelivr.net/gh/haonnan1987/hanfu-ar@${SRC_REF}/${SRC}`, `https://cdn.jsdelivr.net/gh/haonnan1987/hanfu-ar@${SRC_REF}/${SRC}`, SRC]
