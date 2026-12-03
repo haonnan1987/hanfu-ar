@@ -60,9 +60,17 @@ const $ = id => document.getElementById(id);
 // 线上默认走 jsDelivr 的 GitHub 加速（国内比 GitHub Pages 快得多），本地预览用同目录文件
 const CDN_PLY = 'https://cdn.jsdelivr.net/gh/haonnan1987/hanfu-ar@187382da32c32b4044dbe5b822f488e4a7640d7a/hanfu.ply';
 // ?view=bust：上半身模型，预览镜头对准胸口以上、拉近；不带参数时同全身
-const VIEW = new URLSearchParams(location.search).get('view') === 'bust' ? { ty: 1.32, cy: 1.4, cz: 1.5, min: 0.35 } : { ty: 0.85, cy: 1.0, cz: 3.6, min: 0.8 };
+// ?view=front：只从正面拍的半身模型（训练相机在正面 ±75°、脸部高度、长焦）。镜头放回训练相机的位置，
+//   视场角按画面大小自动取景，左右只能转 ±70°、上下只能小幅俯仰，避免看到没训练过的背面和头顶
+const QS = new URLSearchParams(location.search);
+const VIEW = { bust: { ty: 1.32, cy: 1.4, cz: 1.5, min: 0.35 },
+               front: { ty: 1.36, cy: 1.45, cz: 1.73, min: 0.6, fit: [0.72, 0.8], az: 1.22, polar: [1.3, 1.75] } }[QS.get('view')]
+             || { ty: 0.85, cy: 1.0, cz: 3.6, min: 0.8 };
+// 预览视场角：有 fit（要框住的宽、高，米）就按屏幕宽高比算，否则固定 40°
+const viewFov = () => { if (!VIEW.fit) return 40; const a = innerWidth / innerHeight, d = Math.hypot(VIEW.cz, VIEW.cy - VIEW.ty);
+  return 2 * Math.atan(Math.max(VIEW.fit[1] / 2, VIEW.fit[0] / 2 / a) / d) * 180 / Math.PI; };
 // ?src=文件名：线上同样走 jsDelivr（按下面这个提交号取文件，之前所有模型都在这个提交里；新上传的模型要更新它）
-const SRC_REF = '04e22a6683051d6c393a7cfb54e026c0316e3a37';
+const SRC_REF = '15111bc5696c6ee6d3e4a41ee770d944f1591b02';
 const SRC_PARAM = new URLSearchParams(location.search).get('src');
 const ONLINE = location.hostname.endsWith('github.io');
 const SRC_NAME = SRC_PARAM || 'hanfu.ply';
@@ -102,7 +110,7 @@ async function fetchModel(urls) {
 }
 const MODEL_BYTES = await fetchModel(SRC_LIST);
 const newSplat = () => new SplatMesh({ fileBytes: MODEL_BYTES.slice(), fileType: SRC_TYPE });
-const BG = new THREE.Color(0x121418);
+const BG = new THREE.Color(QS.get('bg') ? '#' + QS.get('bg') : 0x121418);   // ?bg=6b6b66：换成训练时的灰底，半透明边缘更干净
 const VIEW_HINT = '拖动旋转 · 双指缩放 · 点下方按钮把她放进你的房间';
 
 const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true });
@@ -113,7 +121,7 @@ document.body.append(renderer.domElement);
 
 const scene = new THREE.Scene();
 scene.background = BG;
-const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.01, 100);
+const camera = new THREE.PerspectiveCamera(viewFov(), innerWidth / innerHeight, 0.01, 100);
 camera.position.set(0, VIEW.cy, VIEW.cz);
 scene.add(new SparkRenderer({ renderer }));
 
@@ -128,7 +136,9 @@ actor.add(splat);
 splat.initialized.then(() => $('status').remove()).catch(e => { $('status').textContent = '模型加载失败：' + e.message; });
 
 const orbit = new OrbitControls(camera, renderer.domElement);
-orbit.target.set(0, VIEW.ty, 0); orbit.enableDamping = true; orbit.minDistance = VIEW.min; orbit.maxDistance = 8; orbit.update();
+orbit.target.set(0, VIEW.ty, 0); orbit.enableDamping = true; orbit.minDistance = VIEW.min; orbit.maxDistance = 8;
+if (VIEW.az) { orbit.minAzimuthAngle = -VIEW.az; orbit.maxAzimuthAngle = VIEW.az; [orbit.minPolarAngle, orbit.maxPolarAngle] = VIEW.polar; orbit.enablePan = false; }
+orbit.update();
 
 let mode = 'view';                         // view | xr | cam | slam
 let lenses = {};                           // 陀螺仪模式可用的后置镜头 { main, ultra }
@@ -506,7 +516,7 @@ function resetView() {
   for (const el of [$('cam'), renderer.domElement]) { el.style.cssText = el === $('cam') ? 'display:none' : ''; }
   renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight;
   actor.position.set(0, 0, 0); actor.rotation.set(0, 0, 0); actor.scale.setScalar(1); actor.visible = true;
-  camera.fov = 40; camera.position.set(0, VIEW.cy, VIEW.cz); camera.updateProjectionMatrix(); orbit.target.set(0, VIEW.ty, 0); orbit.update();
+  camera.fov = viewFov(); camera.position.set(0, VIEW.cy, VIEW.cz); camera.updateProjectionMatrix(); orbit.target.set(0, VIEW.ty, 0); orbit.update();
   $('top').textContent = VIEW_HINT; ui('view');
 }
 
@@ -516,13 +526,13 @@ renderer.setAnimationLoop((t, frame) => {
     if (hits.length) { reticle.matrix.fromArray(hits[0].getPose(renderer.xr.getReferenceSpace()).transform.matrix); reticle.visible = true; }
     else reticle.visible = false;
   }
-  if (mode === 'view') { if (spinning) actor.rotation.y += 0.006; orbit.update(); }
+  if (mode === 'view') { if (spinning) { if (VIEW.az) actor.rotation.y = Math.sin(t * 0.0006) * VIEW.az * 0.8; else actor.rotation.y += 0.006; } orbit.update(); }   // 正面模型：左右来回摆，不转到背面
   else if (mode === 'cam' && devQ) camera.quaternion.slerp(devQ, 0.5);   // 轻微平滑，去掉陀螺仪抖动
   renderer.render(scene, camera);
 });
 addEventListener('resize', () => {
   if (mode === 'cam') return layoutCam();
-  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight; if (mode === 'view') camera.fov = viewFov(); camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight);
 });
 </script>
 </body>
