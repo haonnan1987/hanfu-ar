@@ -7,9 +7,9 @@
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #6b6b66; font-family: -apple-system, "PingFang SC", sans-serif; }
   canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; }
-  #status { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); color: #fff; background: rgba(0,0,0,.45); padding: 10px 16px; border-radius: 10px; font-size: 14px; }
+  #status { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); color: #fff; background: rgba(0,0,0,.45); padding: 10px 16px; border-radius: 10px; font-size: 14px; white-space: nowrap; }
   #bar { position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; gap: 8px; }
-  #bar button { border: 1px solid rgba(255,255,255,.25); background: rgba(20,22,26,.7); color: #fff; padding: 9px 14px; border-radius: 10px; font-size: 14px; }
+  #bar button { border: 1px solid rgba(255,255,255,.25); background: rgba(20,22,26,.7); color: #fff; padding: 9px 14px; border-radius: 10px; font-size: 14px; white-space: nowrap; }
   #info { position: fixed; left: 8px; top: calc(8px + env(safe-area-inset-top)); color: rgba(255,255,255,.6); font-size: 11px; }
 </style>
 </head>
@@ -30,7 +30,7 @@ const SRC_REF = '1e139089d1acf3e2766437498073937853d872d1';
 const SRC = QS.get('src') || 'person_clean.ply';
 const ONLINE = location.hostname.endsWith('github.io');
 const URLS = ONLINE && !SRC.includes('/')
-  ? [`https://fastly.jsdelivr.net/gh/haonnan1987/hanfu-ar@${SRC_REF}/${SRC}`, `https://cdn.jsdelivr.net/gh/haonnan1987/hanfu-ar@${SRC_REF}/${SRC}`, SRC]
+  ? ['cdn', 'gcore', 'fastly'].map(h => `https://${h}.jsdelivr.net/gh/haonnan1987/hanfu-ar@${SRC_REF}/${SRC}`).concat(SRC)   // jsDelivr 各节点偶尔 403（仓库超 50MB），逐个换，最后回落到 GitHub Pages
   : [SRC];
 const BG = '#' + (QS.get('bg') || '6b6b66');
 document.body.style.background = BG;
