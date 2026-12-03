@@ -62,7 +62,7 @@ const CDN_PLY = 'https://cdn.jsdelivr.net/gh/haonnan1987/hanfu-ar@187382da32c32b
 // ?view=bust：上半身模型，预览镜头对准胸口以上、拉近；不带参数时同全身
 const VIEW = new URLSearchParams(location.search).get('view') === 'bust' ? { ty: 1.32, cy: 1.4, cz: 1.5, min: 0.35 } : { ty: 0.85, cy: 1.0, cz: 3.6, min: 0.8 };
 // ?src=文件名：线上同样走 jsDelivr（按下面这个提交号取文件，之前所有模型都在这个提交里；新上传的模型要更新它）
-const SRC_REF = '3ed6335024fd0cc8331fbceafb9d3692af00c219';
+const SRC_REF = '108922ba67efa15db4982d853baa385ce58695cb';
 const SRC_PARAM = new URLSearchParams(location.search).get('src');
 const ONLINE = location.hostname.endsWith('github.io');
 const SRC_NAME = SRC_PARAM || 'hanfu.ply';
